@@ -15,7 +15,12 @@ from sqlalchemy.sql.elements import ColumnElement, TextClause
 from ..introspection import get_column_types, get_model_column
 from ...types import ModelType, FilterValueType, WhereClause
 from .filter_model import Filter
-from .operators import get_operator_wrap_type, get_sqlalchemy_filter, FilterCallable
+from .operators import (
+    COLLECTION_OPERATORS,
+    FilterCallable,
+    get_operator_wrap_type,
+    get_sqlalchemy_filter,
+)
 from .validators import validate_joined_filter_format
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -71,6 +76,18 @@ def where_conditions(where: WhereClause) -> list[ColumnElement | TextClause]:
             )
         conditions.append(candidate)
     return conditions
+
+
+def _grouped_operands(operator: str, value: Any) -> list[Any]:
+    if not isinstance(value, list):
+        return [value]
+    # A flat list is one collection operand. A list of collections can
+    # still express multiple predicates for the same operator.
+    if operator in COLLECTION_OPERATORS and (
+        not value or not all(isinstance(item, (list, tuple, set)) for item in value)
+    ):
+        return [value]
+    return value
 
 
 class FilterProcessor:
@@ -228,28 +245,16 @@ class FilterProcessor:
             raise ValueError("OR filter value must be a dictionary")
 
         or_conditions = []
-        for or_op, or_value in value.items():
-            if isinstance(or_value, list):
-                for single_value in or_value:
-                    filter_func = get_sqlalchemy_filter(
-                        or_op, single_value, self.custom_filters
-                    )
-                    if filter_func:
-                        condition = (
-                            filter_func(col)(*single_value)
-                            if or_op == "between"
-                            else filter_func(col)(single_value)
-                        )
-                        or_conditions.append(condition)
-            else:
+        for operator, value_list in value.items():
+            for operand in _grouped_operands(operator, value_list):
                 filter_func = get_sqlalchemy_filter(
-                    or_op, or_value, self.custom_filters
+                    operator, operand, self.custom_filters
                 )
                 if filter_func:
                     condition = (
-                        filter_func(col)(*or_value)
-                        if or_op == "between"
-                        else filter_func(col)(or_value)
+                        filter_func(col)(*operand)
+                        if operator == "between"
+                        else filter_func(col)(operand)
                     )
                     or_conditions.append(condition)
 
@@ -276,28 +281,16 @@ class FilterProcessor:
             raise ValueError("NOT filter value must be a dictionary")
 
         not_conditions = []
-        for not_op, not_value in value.items():
-            if isinstance(not_value, list):
-                for single_value in not_value:
-                    filter_func = get_sqlalchemy_filter(
-                        not_op, single_value, self.custom_filters
-                    )
-                    if filter_func:
-                        condition = (
-                            filter_func(col)(*single_value)
-                            if not_op == "between"
-                            else filter_func(col)(single_value)
-                        )
-                        not_conditions.append(not_(condition))
-            else:
+        for operator, value_list in value.items():
+            for operand in _grouped_operands(operator, value_list):
                 filter_func = get_sqlalchemy_filter(
-                    not_op, not_value, self.custom_filters
+                    operator, operand, self.custom_filters
                 )
                 if filter_func:
                     condition = (
-                        filter_func(col)(*not_value)
-                        if not_op == "between"
-                        else filter_func(col)(not_value)
+                        filter_func(col)(*operand)
+                        if operator == "between"
+                        else filter_func(col)(operand)
                     )
                     not_conditions.append(not_(condition))
 
